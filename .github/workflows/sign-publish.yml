@@ -17,7 +17,7 @@ name: sign-publish
 # What the owner checks before approving: tag, private commit and the first 8 hex of the installer's
 # SHA-256 (expressions have no substring, so release.mjs passes them; check-draft.sh ties them to the full
 # values). scripts/release.mjs finds its run by this exact title.
-run-name: sign-publish ${{ inputs.tag }} · ${{ inputs.commit }} · sha256 ${{ inputs.sha256_short }}
+run-name: sign-publish ${{ inputs.tag }} · ${{ inputs.channel }} · ${{ inputs.commit }} · sha256 ${{ inputs.sha256_short }}
 
 on:
   workflow_dispatch:
@@ -50,6 +50,11 @@ on:
         description: "Teste: publica como pre-release, nunca como latest (o app não a vê)"
         type: boolean
         default: false
+      channel:
+        description: "stable, ou beta (X.Y.Z-beta.N): a beta também troca o latest.json do canal-beta"
+        type: choice
+        options: [stable, beta]
+        default: stable
 
 permissions: {}
 
@@ -65,6 +70,7 @@ env:
   SHA256_SHORT: ${{ inputs.sha256_short }}
   TAURI_CLI: ${{ inputs.tauri_cli }}
   PRERELEASE: ${{ inputs.prerelease }}
+  CHANNEL: ${{ inputs.channel }}
   REPO: ${{ github.repository }}
 
 jobs:
@@ -140,5 +146,27 @@ jobs:
             gh release edit "$TAG" -R "$REPO" --draft=false --prerelease --latest=false
           else
             gh release edit "$TAG" -R "$REPO" --draft=false --latest
+          fi
+          # ADR-0020: só uma beta troca o manifesto do canal-beta.
+          if [ "$CHANNEL" = "beta" ]; then
+            gh release upload canal-beta -R "$REPO" out/latest.json --clobber
+          fi
+          # Lock 2 on this side: the general channel stays on a stable; a stable X.Y.Z must be the latest now.
+          # A test pre-release (-test, -rc.1) on the stable channel is never the latest: nothing to check.
+          if [ "$CHANNEL" = "beta" ]; then want=stable
+          elif [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then want=tag
+          else want=none; fi
+          if [ "$want" != "none" ]; then
+            for i in 1 2 3 4 5; do
+              latest="$(gh api "repos/$REPO/releases/latest" --jq .tag_name)"
+              if [ "$want" = "stable" ]; then [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && break
+              else [ "$latest" = "$TAG" ] && break; fi
+              sleep 5
+            done
+            if [ "$want" = "stable" ]; then
+              [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::o latest do canal geral é $latest"; exit 1; }
+            else
+              [ "$latest" = "$TAG" ] || { echo "::error::o latest é $latest, não $TAG"; exit 1; }
+            fi
           fi
           echo "publicado: https://github.com/$REPO/releases/tag/$TAG"
