@@ -1,5 +1,5 @@
 // Verifies a signed update package and writes the updater manifest (latest.json) next to it.
-// Runs in the signing job of renanjdev/kickdown-releases (.github/workflows/sign-publish.yml) right after
+// Runs in the signing job of kickdown-sh/kickdown-releases (.github/workflows/sign-publish.yml) right after
 // `tauri signer sign`. That public repo keeps an exact copy of this file (it never sees the private code):
 // change both together.
 //
@@ -16,7 +16,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const RELEASES_REPO = "renanjdev/kickdown-releases";
+// REPO-01: the owner the latest.json urls carry. Never renanjdev: that account was renamed to kickdown-sh and its
+// name is free, so a url through it depends on a redirect that whoever registers the name can undo.
+export const RELEASES_REPO = "kickdown-sh/kickdown-releases";
 
 function lines(base64) {
   return Buffer.from(base64.trim(), "base64")
