@@ -8,7 +8,7 @@ Este repositório guarda **só os instaladores e o manifesto de atualização** 
 
 ## Instalar
 
-1. Abra a [última release](https://github.com/renanjdev/kickdown-releases/releases/latest).
+1. Abra a [última release](https://github.com/kickdown-sh/kickdown-releases/releases/latest).
 2. Baixe `KICKDOWN_<versão>_x64-setup.exe`.
 3. Execute. A instalação é por usuário e não pede permissão de administrador.
 
