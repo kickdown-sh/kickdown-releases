@@ -65,10 +65,10 @@ jobs:
       github.triggering_actor == github.actor
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # GitHub hides drafts from readers. Only the auditable check step receives
-    # this job's ephemeral token. It has no environment or signing credentials.
+    # Before approval the workflow cannot publish. Draft access belongs to the
+    # protected job, after the operator has checked the receipt and inputs.
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,7 +78,7 @@ jobs:
         with:
           node-version: "22"
           package-manager-cache: false
-      - name: Conferir rascunho, IDs, hashes e histórico
+      - name: Validar solicitação e histórico público
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/check-draft.sh check
@@ -113,7 +113,7 @@ jobs:
           package-manager-cache: false
       - name: Preparar CLI Tauri com pacotes e integridade fixados
         run: node scripts/tauri-cli.mjs
-      - name: Exigir aprovação de Renan e reconferir rascunho
+      - name: Exigir aprovação de Renan e conferir o rascunho por ID
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/check-draft.sh approved

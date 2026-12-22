@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { assertApproved, assertNewer, provenance, sha256, validateDispatch, validateNotes } from "./release-policy.mjs";
-import { inspect, outputs } from "./publisher.mjs";
+import { inspect, outputs, publicCheck } from "./publisher.mjs";
 import { CLI_VERSION, INTEGRITY, assertIntegrity } from "./tauri-cli.mjs";
 
 const owner = { id: 118936375, login: "kickdown-sh", type: "User" };
@@ -198,4 +198,16 @@ test("the pinned CLI rejects any other archive; workflow is only manual and appr
   const stages = ["check-draft.sh check", "environment: release", "check-draft.sh approved", "secrets.TAURI_SIGNING_PRIVATE_KEY", "signer sign", "publisher.mjs publish"];
   let at = -1;
   for (const stage of stages) { assert.ok(yaml.indexOf(stage) > at, stage); at = yaml.indexOf(stage); }
+});
+
+test("approval summary uses only public data and has no write permission", async () => {
+  const { data, api } = fixture();
+  delete data["/releases/123"];
+  delete data["/actions/runs/987/approvals"];
+  data["/releases?per_page=100&page=1"] = [data["/releases/latest"]];
+  await publicCheck({ get: api.get, tag: api.tag }, d);
+  const yaml = readFileSync(new URL("../.github/workflows/sign-publish.yml", import.meta.url), "utf8");
+  const first = yaml.slice(0, yaml.indexOf("  sign-publish:"));
+  assert.match(first, /contents: read/);
+  assert.doesNotMatch(first, /: write|secrets[.]|environment: release/);
 });

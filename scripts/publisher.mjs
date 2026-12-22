@@ -76,18 +76,21 @@ async function checkReview(api, d) {
   assertApproved(reviews);
 }
 
-// Each job resolves by ID, checks the exact asset set, then hashes the downloads.
-// The second job does it again after uploading its three outputs, before visibility.
+// No draft access, contents write or secrets before the environment is approved.
+export async function publicCheck(api, d) {
+  const main = await api.get("/git/ref/heads/main");
+  requireThat(main.object.type === "commit" && main.object.sha === d.workflow_sha, "main mudou");
+  await checkHistory(api, d);
+  requireThat(await api.tag(d.tag) === null, "tag pública inesperada ou divergente");
+}
+
+// The protected job checks every asset before signing, before publishing and after publication.
 export async function inspect(api, d, { approved = false, extra = [], published = false } = {}) {
   if (approved) await checkReview(api, d);
-  if (!published) {
-    const main = await api.get("/git/ref/heads/main");
-    requireThat(main.object.type === "commit" && main.object.sha === d.workflow_sha, "main mudou");
-    await checkHistory(api, d);
-  }
-  const tag = await api.tag(d.tag);
-  requireThat(published ? tag?.object.type === "commit" && tag.object.sha === d.workflow_sha : tag === null,
-    "tag pública inesperada ou divergente");
+  if (published) {
+    const tag = await api.tag(d.tag);
+    requireThat(tag?.object.type === "commit" && tag.object.sha === d.workflow_sha, "tag pública divergente");
+  } else await publicCheck(api, d);
   const expected = [...draftAssets(d), ...extra];
   const release = await api.get(`/releases/${d.draft_id}`);
   assertRelease(d, release, expected, published);
@@ -125,13 +128,13 @@ function summary(d) {
 }
 
 async function preflight(api, d, approved) {
-  const { files } = await inspect(api, d, { approved });
-  appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary(d));
   if (approved) {
+    const { files } = await inspect(api, d, { approved: true });
     mkdirSync("dist", { mode: 0o700 });
     writeFileSync(join("dist", d.installer), files.get(d.installer), { flag: "wx", mode: 0o600 });
     appendFileSync(process.env.GITHUB_ENV, `INSTALLER=${d.installer}\nVERSION=${d.version}\n`);
-  }
+  } else await publicCheck(api, d);
+  appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary(d));
 }
 
 // No signing secret is passed to this process. Verify the detached signature over
