@@ -1,172 +1,134 @@
-# Sign + publish a KICKDOWN release (docs/RELEASE.md in the private renanjdev/kickdown).
-#
-# The owner's scripts/release.mjs builds the installer on the owner's PC, WITHOUT any key, creates the
-# DRAFT vX.Y.Z here (unsigned installer + notes.md) with the owner's own `gh` and dispatches this workflow
-# with the private commit and the installer's SHA-256. Two jobs:
-#   1. "conferir" (no environment, no secret) checks the inputs and that the draft's installer has exactly
-#      that SHA-256, and writes the full values in the run summary. A wrong draft never asks for approval.
-#   2. "assinar e publicar" runs in the "release" environment: it waits until the owner approves it
-#      (GitHub Mobile › Review deployments), checks the draft's SHA-256 AGAIN, and only then gets the key.
-# It never checks out the private code: the only scripts it runs are scripts/check-draft.sh and
-# scripts/release-manifest.mjs (a copy of the private repo's; release.mjs checks both blobs, and this
-# file's, at the run's head_sha before it asks for the approval).
-#
-# No step prints a secret: no `set -x`, no echo of secret-derived values; the signer's output goes to
-# /dev/null.
+# Only the authorized GitHub App dispatches. A human creates the draft from the
+# trusted build, and the release environment plus review history gate signing.
 name: sign-publish
-# What the owner checks before approving: tag, private commit and the first 8 hex of the installer's
-# SHA-256 (expressions have no substring, so release.mjs passes them; check-draft.sh ties them to the full
-# values). scripts/release.mjs finds its run by this exact title.
-run-name: sign-publish ${{ inputs.tag }} · ${{ inputs.channel }} · ${{ inputs.commit }} · sha256 ${{ inputs.sha256_short }}
+run-name: sign-publish v${{ inputs.version }} · ${{ inputs.request_id }}
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versão (x.y.z, ou x.y.z-sufixo numa pre-release)"
+        description: "Versão estável X.Y.Z"
         required: true
         type: string
-      tag:
-        description: "Tag (v + versão)"
+      request_id:
+        description: "Identificador público da solicitação (UUID v4)"
         required: true
         type: string
-      commit:
-        description: "Commit do privado (12 hex) de onde saiu o build"
+      receipt_sha256:
+        description: "SHA-256 do recibo privado"
         required: true
         type: string
       sha256:
-        description: "SHA-256 do instalador compilado (64 hex); o draft tem de ter exatamente esses bytes"
+        description: "SHA-256 do instalador oficial"
         required: true
         type: string
-      sha256_short:
-        description: "Os 8 primeiros hex do sha256 (vão no título do run)"
+      notes_sha256:
+        description: "SHA-256 do notes.md UTF-8 LF"
         required: true
         type: string
-      tauri_cli:
-        description: "Versão do @tauri-apps/cli usada no build"
+      workflow_sha:
+        description: "Commit público aprovado para o workflow"
         required: true
         type: string
-      prerelease:
-        description: "Teste: publica como pre-release, nunca como latest (o app não a vê)"
-        type: boolean
-        default: false
-      channel:
-        description: "stable, ou beta (X.Y.Z-beta.N): a beta também troca o latest.json do canal-beta"
-        type: choice
-        options: [stable, beta]
-        default: stable
+      draft_id:
+        description: "ID do rascunho"
+        required: true
+        type: string
+      installer_id:
+        description: "ID do instalador"
+        required: true
+        type: string
+      notes_id:
+        description: "ID das notas"
+        required: true
+        type: string
 
 permissions: {}
-
 concurrency:
-  group: sign-publish-${{ inputs.tag }}
+  group: kickdown-official-stable
   cancel-in-progress: false
 
 env:
-  VERSION: ${{ inputs.version }}
-  TAG: ${{ inputs.tag }}
-  COMMIT: ${{ inputs.commit }}
-  SHA256: ${{ inputs.sha256 }}
-  SHA256_SHORT: ${{ inputs.sha256_short }}
-  TAURI_CLI: ${{ inputs.tauri_cli }}
-  PRERELEASE: ${{ inputs.prerelease }}
-  CHANNEL: ${{ inputs.channel }}
-  REPO: ${{ github.repository }}
+  KD_DISPATCHER_ID: ${{ vars.KD_DISPATCHER_ID }}
 
 jobs:
   conferir:
-    name: conferir ${{ inputs.tag }} (antes da aprovação)
-    runs-on: ubuntu-latest
+    name: Conferir solicitação antes da aprovação
+    if: >-
+      github.repository == 'kickdown-sh/kickdown-releases' &&
+      github.repository_id == '1384288235' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      github.sha == inputs.workflow_sha && github.workflow_sha == github.sha &&
+      github.run_attempt == 1 && vars.KD_DISPATCHER_ID != '' &&
+      github.actor_id == vars.KD_DISPATCHER_ID && github.actor_id != github.repository_owner_id &&
+      endsWith(github.actor, '[bot]') && github.event.sender.type == 'Bot' &&
+      github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # A draft is only visible to a token with push access. No secret, no environment here.
+    # Before approval the workflow cannot publish. Draft access belongs to the
+    # protected job, after the operator has checked the receipt and inputs.
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
-      - name: Conferir entradas e o SHA-256 do draft
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/check-draft.sh
-
-  sign-publish:
-    name: assinar e publicar ${{ inputs.tag }}
-    needs: conferir
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    environment: release
-    permissions:
-      contents: write
-    env:
-      # The app's updater pubkey (src-tauri/tauri.conf.json › plugins.updater.pubkey in the private repo).
-      UPDATER_PUBKEY: dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhFREUwRkZFRDU0NUZBNDgKUldSSStrWFYvZy9lanN0blBIc2oxQnhtOXBHMVFNbDgyTkxDL2Jvelh3VEUycDMwTGRlT0dST3MK
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "22"
-
-      # Again, after the approval and right before signing: the draft must still be those exact bytes.
-      - name: Baixar o draft e conferir o SHA-256
+          package-manager-cache: false
+      - name: Validar solicitação e histórico público
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/check-draft.sh
+        run: bash scripts/check-draft.sh check
 
-      # Only the Tauri CLI (the same version the build used), without install scripts, in an empty
-      # folder: the key is exposed to this binary and nothing else.
-      - name: Tauri CLI ${{ inputs.tauri_cli }}
-        run: npm install --prefix "$RUNNER_TEMP/tauri-cli" --no-save --ignore-scripts --no-audit --no-fund "@tauri-apps/cli@$TAURI_CLI"
-
-      - name: Assinar o instalador
+  sign-publish:
+    name: Assinar e publicar v${{ inputs.version }} · ${{ inputs.request_id }}
+    needs: conferir
+    if: >-
+      needs.conferir.result == 'success' &&
+      github.repository == 'kickdown-sh/kickdown-releases' &&
+      github.repository_id == '1384288235' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      github.sha == inputs.workflow_sha && github.workflow_sha == github.sha &&
+      github.run_attempt == 1 && vars.KD_DISPATCHER_ID != '' &&
+      github.actor_id == vars.KD_DISPATCHER_ID && github.actor_id != github.repository_owner_id &&
+      endsWith(github.actor, '[bot]') && github.event.sender.type == 'Bot' &&
+      github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Preparar CLI Tauri com pacotes e integridade fixados
+        run: node scripts/tauri-cli.mjs
+      - name: Exigir aprovação de Renan e conferir o rascunho por ID
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check-draft.sh approved
+      - name: Assinar somente os bytes conferidos
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ] || [ -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
             echo "::error::secrets do environment release ausentes"; exit 1
           fi
-          "$RUNNER_TEMP/tauri-cli/node_modules/.bin/tauri" signer sign --app-version "$VERSION" "dist/$INSTALLER" > /dev/null
-
-      # Full minisign check against the app's pubkey + version:X.Y.Z in the signed comment.
-      - name: Conferir assinatura e gerar latest.json
-        run: >
-          node scripts/release-manifest.mjs --installer "dist/$INSTALLER" --version "$VERSION" --tag "$TAG"
-          --notes-file dist/notes.md --pubkey "$UPDATER_PUBKEY" --out out
-
-      - name: Publicar
+          node "$RUNNER_TEMP/tauri-cli/node_modules/@tauri-apps/cli/tauri.js" signer sign --app-version "$VERSION" "dist/$INSTALLER" > /dev/null
+      - name: Conferir assinatura, publicar por ID e verificar latest
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh release upload "$TAG" -R "$REPO" "dist/$INSTALLER.sig" out/latest.json
-          if [ "$PRERELEASE" = "true" ]; then
-            gh release edit "$TAG" -R "$REPO" --draft=false --prerelease --latest=false
-          else
-            gh release edit "$TAG" -R "$REPO" --draft=false --latest
-          fi
-          # ADR-0020: só uma beta troca o manifesto do canal-beta.
-          if [ "$CHANNEL" = "beta" ]; then
-            gh release upload canal-beta -R "$REPO" out/latest.json --clobber
-          fi
-          # Lock 2 on this side: the general channel stays on a stable; a stable X.Y.Z must be the latest now.
-          # A test pre-release (-test, -rc.1) on the stable channel is never the latest: nothing to check.
-          if [ "$CHANNEL" = "beta" ]; then want=stable
-          elif [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then want=tag
-          else want=none; fi
-          if [ "$want" != "none" ]; then
-            for i in 1 2 3 4 5; do
-              latest="$(gh api "repos/$REPO/releases/latest" --jq .tag_name)"
-              if [ "$want" = "stable" ]; then [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && break
-              else [ "$latest" = "$TAG" ] && break; fi
-              sleep 5
-            done
-            if [ "$want" = "stable" ]; then
-              [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::o latest do canal geral é $latest"; exit 1; }
-            else
-              [ "$latest" = "$TAG" ] || { echo "::error::o latest é $latest, não $TAG"; exit 1; }
-            fi
-          fi
-          echo "publicado: https://github.com/$REPO/releases/tag/$TAG"
+          UPDATER_PUBKEY: dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhFREUwRkZFRDU0NUZBNDgKUldSSStrWFYvZy9lanN0blBIc2oxQnhtOXBHMVFNbDgyTkxDL2Jvelh3VEUycDMwTGRlT0dST3MK
+        run: node scripts/publisher.mjs publish
